@@ -5,7 +5,12 @@ import {
 	type AgentMessage,
 } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import { createModel, loadProjectEnv, resolveLlmConfig } from './llm.js';
+import {
+	createModel,
+	createStreamFn,
+	loadProjectEnv,
+	resolveLlmConfig,
+} from './llm.js';
 import { RpcClient } from './rpc/client.js';
 import { createTools } from './tools/registry.js';
 
@@ -37,6 +42,8 @@ async function main(): Promise<void> {
 			model,
 			tools: createTools(rpc),
 		},
+		// 0.85 起 Agent 必须显式提供 streamFn（不再内置 provider 目录）。
+		streamFn: createStreamFn(llm),
 		// 自定义 provider 不一定有约定俗成的 key 环境变量，这里显式注入本次配置。
 		getApiKey: () => llm.apiKey,
 	});

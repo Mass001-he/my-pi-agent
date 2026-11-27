@@ -1,10 +1,17 @@
 import path from 'node:path';
 import {
-	getModels,
+	createProvider,
+	envApiKeyAuth,
 	type Api,
-	type KnownProvider,
 	type Model,
 } from '@earendil-works/pi-ai';
+import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import {
+	builtinModels,
+	getBuiltinModels,
+	type BuiltinProvider,
+} from '@earendil-works/pi-ai/providers/all';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
 import { REPO_ROOT } from './config.js';
 
 /**
@@ -21,11 +28,15 @@ interface ProviderPreset {
 }
 
 const PROVIDER_PRESETS: Readonly<Record<string, ProviderPreset>> = {
-	deepseek: { api: 'openai-completions', baseUrl: 'https://api.deepseek.com' },
-	openai: { api: 'openai-completions', baseUrl: 'https://api.openai.com/v1' },
-	'minimax-cn': {
+	deepseek: {
 		api: 'openai-completions',
-		baseUrl: 'https://api.minimax.cn/v1',
+		baseUrl: 'https://api.deepseek.com',
+	},
+	openai: { api: 'openai-completions', baseUrl: 'https://api.openai.com/v1' },
+	// MiniMax 国内站只提供 Anthropic 协议端点（/anthropic），不是 OpenAI 兼容协议。
+	'minimax-cn': {
+		api: 'anthropic-messages',
+		baseUrl: 'https://api.minimaxi.com/anthropic',
 	},
 };
 
@@ -85,12 +96,16 @@ export function loadProjectEnv(): void {
  *   Error: provider 无法推断、缺少 API key，或 baseUrl / model 无法确定。
  */
 export function resolveLlmConfig(): LlmConfig {
-	const provider = pick(process.env.LLM_PROVIDER)?.toLowerCase() ?? detectProvider();
+	const provider =
+		pick(process.env.LLM_PROVIDER)?.toLowerCase() ?? detectProvider();
 	const envPrefix = toEnvPrefix(provider);
 	const preset = PROVIDER_PRESETS[provider];
 	const catalogModels = findCatalogModels(provider);
 
-	const apiKey = pick(process.env.LLM_API_KEY, process.env[`${envPrefix}_API_KEY`]);
+	const apiKey = pick(
+		process.env.LLM_API_KEY,
+		process.env[`${envPrefix}_API_KEY`],
+	);
 	if (!apiKey) {
 		throw new Error(
 			`缺少 LLM API key：请设置 LLM_API_KEY 或 ${envPrefix}_API_KEY（当前 provider: ${provider}）`,
@@ -110,7 +125,10 @@ export function resolveLlmConfig(): LlmConfig {
 
 	const catalogModel = catalogModels.find((model) => model.id === modelId);
 	const api =
-		pick(process.env.LLM_API) ?? preset?.api ?? catalogModel?.api ?? 'openai-completions';
+		pick(process.env.LLM_API) ??
+		preset?.api ??
+		catalogModel?.api ??
+		'openai-completions';
 
 	const baseUrl = pick(
 		process.env.LLM_BASE_URL,
@@ -161,8 +179,52 @@ export function createModel(config: LlmConfig): Model<Api> {
 		input: ['text'],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: DEFAULT_CONTEXT_WINDOW,
-		maxTokens: parsePositiveInt(process.env.MAX_TOKENS_DEFAULT, DEFAULT_MAX_TOKENS),
+		maxTokens: parsePositiveInt(
+			process.env.MAX_TOKENS_DEFAULT,
+			DEFAULT_MAX_TOKENS,
+		),
 	};
+}
+
+/**
+ * 构造 pi-agent-core 0.85+ 要求的 streamFn。
+ *
+ * 新版本把"如何发起 LLM 请求"从 Agent 内部拆了出来，必须显式注入：
+ * 这里用 pi-ai 的 Models 集合承载 provider 目录与 API 分发，
+ * 未知 provider（例如自定义 OpenAI 兼容代理）则现场注册一个 provider。
+ *
+ * Args:
+ *   config: resolveLlmConfig() 的结果。
+ *
+ * Returns:
+ *   StreamFn: 可直接传给 Agent 的流式请求函数。
+ */
+export function createStreamFn(config: LlmConfig): StreamFn {
+	const models = builtinModels();
+
+	// 内置目录已覆盖 deepseek / openai / minimax-cn 等预设；
+	// 其余 provider id 视为自定义实现，统一按 OpenAI 兼容协议接入。
+	if (!models.getProvider(config.provider)) {
+		models.setProvider(
+			createProvider({
+				id: config.provider,
+				name: config.provider,
+				baseUrl: config.baseUrl,
+				// 具体 key 由 Agent 的 getApiKey 通过 options.apiKey 注入，
+				// 这里的 env 列表为空，仅提供 auth 声明让 Models 接受显式 key。
+				auth: {
+					apiKey: envApiKeyAuth(`${config.provider} API key`, []),
+				},
+				models: [createModel(config)],
+				api: openAICompletionsApi(),
+			}),
+		);
+	}
+
+	// 不在这里缓存 model：Agent 每轮都会把当前 model 传进来，
+	// Models 负责按 model.api 选择对应的 API 适配器。
+	return (model, context, options) =>
+		models.streamSimple(model, context, options);
 }
 
 /**
@@ -208,8 +270,11 @@ function toEnvPrefix(provider: string): string {
  *   Model<Api>[]: 该 provider 的目录模型列表。
  */
 function findCatalogModels(provider: string): Model<Api>[] {
-	// getModels 的泛型签名绑定在 MODELS 的具体 key 上，这里按运行时 provider 查询后统一放宽类型。
-	return getModels(provider as KnownProvider) as unknown as Model<Api>[];
+	// getBuiltinModels 的泛型签名绑定在生成的 MODELS key 上，
+	// 这里按运行时 provider 查询后统一放宽类型。
+	return getBuiltinModels(
+		provider as BuiltinProvider,
+	) as unknown as Model<Api>[];
 }
 
 /**
