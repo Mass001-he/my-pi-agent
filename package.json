@@ -1,0 +1,10 @@
+{
+  "name": "my-pi-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix agent run dev --",
+    "build": "npm --prefix agent run build",
+    "typecheck": "npm --prefix agent run typecheck"
+  }
+}
