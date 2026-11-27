@@ -1,0 +1,9 @@
+[project]
+name = "my-pi-agent-tools"
+version = "0.1.0"
+description = "Python tool worker for my-pi-agent"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false
